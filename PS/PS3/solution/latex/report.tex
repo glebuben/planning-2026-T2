@@ -1,0 +1,598 @@
+\ifdefined\pdfminorversion\pdfminorversion=7\relax\fi
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath,amssymb,graphicx,booktabs,xcolor,float,pdfpages}
+\usepackage[font=small]{caption}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,hypertexnames=false]{hyperref}
+
+\graphicspath{{figures/}}
+\setlength{\emergencystretch}{2.5em}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\intextsep}{7pt}
+\clubpenalty=10000
+\widowpenalty=10000
+\newcommand{\degree}{\ensuremath{{}^{\circ}}}
+
+\title{\vspace{-12mm}
+  Planning Algorithms in AI\\[2mm]
+  \Large Problem Set 3 --- Imitation Learning}
+\author{Gleb Kirillov\\ \small Instructor: Gonzalo Ferrer}
+\date{\textbf{Date:} 08.12.2026}
+
+\newcommand{\excerpt}[2]{%
+  \smallskip\noindent
+  \fcolorbox{black!35}{black!4}{%
+    \begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}
+    \small\textbf{#1}\par #2
+    \end{minipage}}%
+  \par\smallskip}
+\newcommand{\quoted}[1]{\textquotedblleft#1\textquotedblright}
+\newcommand{\plate}[4][\linewidth]{%
+  \begin{figure}[H]
+    \centering
+    \includegraphics[width=#1]{#2}
+    \caption{#3}\label{#4}
+  \end{figure}}
+\newcommand{\question}[1]{\par\smallskip\textbf{#1}\par\nopagebreak[4]}
+
+\hypersetup{pdftitle={Problem Set 3 - Imitation Learning},pdfauthor={Gleb Kirillov}}
+
+
+\begin{document}
+\maketitle
+
+\section{Task 1. Environment and expert policy}
+
+\subsection{1A. State space}
+\excerpt{Assignment excerpt, p.~1}{%
+  \quoted{Describe the state space.}}
+
+The observation is the physical state
+\(s=(x,\dot x,\theta,\dot\theta)\): cart position and velocity, pole angle
+from upright, and angular velocity. Positive position and angle point right.
+The target equilibrium is \(s_G=(0,0,0,0)\).
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{llll}
+\toprule
+Component & Unit & Observation bounds & Episode termination\\
+\midrule
+Cart position \(x\) & m & \([-4.8,4.8]\) & \(|x|>2.4\) m\\
+Cart velocity \(\dot x\) & m/s & unbounded & no separate threshold\\
+Pole angle \(\theta\) & rad & \([-0.4189,0.4189]\) & \(|\theta|>12^\circ\)\\
+Angular velocity \(\dot\theta\) & rad/s & unbounded & no separate threshold\\
+\bottomrule
+\end{tabular}
+\caption{The observation box and the survival limits are different.}
+\label{tab:state}
+\end{table}
+
+The observation returned after crossing a failure threshold still belongs
+to the larger observation box. Velocities have no direct failure threshold,
+but bounded forces can make large velocities difficult to correct.
+The simulation step is \(0.02\)~s. Standard resets draw each coordinate
+independently from \([-0.05,0.05]\), in its own units.
+
+\subsection{1B. Action space}
+\excerpt{Assignment excerpt, p.~2}{%
+  \quoted{Describe the action space.}}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{cll}
+\toprule
+Action & Applied force & Meaning\\
+\midrule
+0 & \(-10\) N & push left\\
+1 & \(+10\) N & push right\\
+\bottomrule
+\end{tabular}
+\caption{CartPole uses \texttt{Discrete(2)}. There is no zero-force action.}
+\label{tab:actions}
+\end{table}
+
+The default reward is \(+1\) per step, including the terminal step. An
+episode stops on a physical failure or at 500 steps, so its return equals
+its length and is at most 500. The time limit is a truncation, distinct
+from crossing a physical limit.
+
+\plate[0.95\linewidth]{system-limits.png}{Constructed zero-velocity boundary
+states. The top row places the cart at its position limits; the bottom row
+shows the angular limits with equal horizontal and vertical scales.
+Equality is permitted by the strict termination inequalities.}{fig:limits}
+
+\subsection{1C. Linear feedback near upright}
+\excerpt{Assignment excerpt, p.~2}{%
+  \quoted{Explain the choice of this policy in terms of L06.}}
+
+\question{Why use a linear feedback law?}
+Feedback observes the current error again after every action. Near upright,
+linearizing the dynamics gives a useful local control model: use
+\(\sin\theta\simeq\theta\), \(\cos\theta\simeq1\), and neglect higher-order
+terms. This motivates \(u=-K(s-s_G)\), with continuously valued force \(u\).
+The approximation concerns a neighborhood of equilibrium, not swing-up or
+global recovery.
+
+Gymnasium uses a uniform-rod model with cart mass \(1\)~kg, pole mass
+\(0.1\)~kg, pole half-length \(0.5\)~m and gravity \(9.8\)~m/s\(^2\).
+Retaining its \(4/3\) inertia factor gives
+\begin{equation}
+\dot s=As+Bu,\qquad
+A=\begin{bmatrix}
+0&1&0&0\\0&0&-0.7171&0\\0&0&0&1\\0&0&15.7756&0
+\end{bmatrix},\quad
+B=\begin{bmatrix}0\\0.9756\\0\\-1.4634\end{bmatrix}.
+\label{eq:linear}
+\end{equation}
+Displayed matrices and gains are rounded; calculations use full precision.
+The controllability matrix \([B,AB,A^2B,A^3B]\) has rank four.
+Open-loop eigenvalues are \(0,0,3.9719,-3.9719\); the positive eigenvalue
+explains why upright needs active stabilization.
+
+\question{How are the gains obtained?}
+Pole placement requests closed-loop poles \((-1,-2,-3,-4)\), yielding
+\begin{equation}
+K_{PP}=(-1.6735,-3.4864,-35.8123,-9.1576).
+\end{equation}
+For LQR, choose \(Q=\operatorname{diag}(1,1,10,1)\) and \(R=0.1\).
+These are design weights in the stated units; angle receives greater weight.
+Minimize the local continuous-control objective
+\begin{equation}
+J=\int_0^\infty(s^TQs+u^TRu)\,dt,\qquad
+A^TP+PA-PBR^{-1}B^TP+Q=0,\qquad K=R^{-1}B^TP.
+\label{eq:lqr}
+\end{equation}
+The Riccati solve gives
+\begin{equation}
+K_{LQR}=(-3.1623,-5.9155,-49.5072,-12.8444).
+\label{eq:gain}
+\end{equation}
+The eigenvalues of \(A-BK_{LQR}\) are
+\((-6.9086,-3.2575,-1.5996,-1.2598)\). Both designed controllers stabilize
+the continuous local model. Their Euler sampled-model spectral radii at
+\(0.02\)~s are 0.9800 and 0.9748, respectively.
+
+\question{How does a force law become a binary action?}
+The actual simulator applies a fixed-magnitude force:
+\begin{equation}
+a=\mathbf{1}[-K_{LQR}s>0],\qquad u_{executed}=10(2a-1)\ \mathrm{N}.
+\label{eq:quantize}
+\end{equation}
+Thus \texttt{policy.expert\_policy} stores the score gains \(-K_{LQR}\).
+Its comments document the Riccati calculation. Scaling all score gains by
+the same positive constant leaves these actions unchanged. The local
+eigenvalue and LQR arguments do not prove stability or optimality after
+this quantization; the controller must also be tested in the simulator.
+
+\subsection{1D. Expert performance and motion}
+\excerpt{Assignment excerpts, p.~2}{%
+  \quoted{Check the visualization of the expert policy.}\par
+  \quoted{Comment the results and justify if this policy is a good expert, close to optimal.}}
+
+Both pole-placement and LQR directions reach 500 steps on all 30 standard
+test starts. LQR supplies all labels in the learning experiments. To make
+its corrective behavior visible, start a separate demonstration at
+\(s_0=(0,0,12^\circ,0)\). The expert again survives 500 steps; the largest
+absolute cart position is 0.456~m, within the 2.4~m limit.
+
+\plate[0.90\linewidth]{expert-feedback.png}{The first two seconds of the
+boundary-start expert trajectory: cart position, pole angle and applied
+action. The controller repeatedly switches the fixed-magnitude force.}{fig:expert-trace}
+
+\plate{expert-motion.png}{The same expert rollout at 0, 1 and 10 seconds.
+The initial angle is at the threshold, with zero velocities.}{fig:expert-motion}
+
+\question{Why is a custom visualization module used?}
+The supplied recorder produces separate MP4 episodes and exposes neither
+a reset seed nor an explicit initial state. \texttt{visualize\_custom.py}
+adds those controls and a shared-time player. It supports the specified
+boundary start here and matched-start policy illustrations in Task~2.
+Otherwise, visible differences could be caused by different starts.
+It changes the illustration, not the policy or its quantitative test score.
+Task~3D uses the supplied standard MP4 recorder.
+
+The expert is a useful label source for this experiment: it reaches the
+maximum possible return on the tested standard starts and corrects the
+visible perturbation. This does not establish global optimality, minimum
+control effort, or recovery from arbitrary states.
+
+\section{Task 2. Behavior cloning}
+
+\subsection{2A. Supplied network and initialized baseline}
+\excerpt{Assignment excerpt, p.~2}{%
+  \quoted{Propose a random policy (only initialized) and run the evaluations
+  and the visualization. Report the average episode length.}}
+
+We use the supplied \texttt{policy.Net\_IL} unchanged: four inputs, a
+64-unit ReLU hidden layer, and one output logit. Including biases, it has
+\(4\cdot64+64+64+1=385\) parameters. The logit is positive for action~1
+and nonpositive for action~0.
+
+\plate{policy-network.png}{The supplied policy architecture. Sigmoid is used
+to interpret probabilities; the model returns raw logits.}{fig:network}
+
+\question{Why is this simple model sufficient?}
+The input already contains the full physical state, and the action is
+binary. The expert's decision surface is linear. Two ReLU units can
+represent a linear score using
+\(v=\operatorname{ReLU}(v)-\operatorname{ReLU}(-v)\), so the supplied layer
+has sufficient representational capacity. The question is whether data
+and optimization recover an effective policy, not whether more depth is
+needed to express the teacher.
+
+\begin{table}[H]
+\centering\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrr}
+\toprule
+Policy & Mean steps & SD & Reached 500 (\%)\\
+\midrule
+Initialized policy & 9.4 & 0.16 & 0.0\\
+Expert reference & 500.0 & 0.00 & 100.0\\
+\bottomrule
+\end{tabular}
+\caption{Standard-reset performance before training. Each network seed has 30 test episodes; SD is across the five run means.}\label{tab:initialized}
+\end{table}
+
+\plate{initialized-motion.png}{Initialized network, model seed 0 and reset
+seed 10,000. It fails after 9 steps (0.18~s). The aggregate baseline above
+uses all five model seeds.}{fig:initialized-motion}
+
+Random weights do not provide useful balancing feedback. This baseline
+measures the improvement due to imitation training.
+
+\subsection{2B. Binary classification loss}
+\excerpt{Assignment excerpt, p.~2}{%
+  \quoted{Formulate the training loss.}}
+
+Each pair contains \(s_i\in\mathbb{R}^4\) and expert action
+\(a_i\in\{0,1\}\). The network predicts an action, not the next state or
+a freely chosen force. Let \(z_i=f_\phi(s_i)\) and
+\(p_i=\sigma(z_i)=P_\phi(a_i=1\mid s_i)\). The Bernoulli negative
+log-likelihood is
+\begin{equation}
+\mathcal L(\phi)=-\frac1N\sum_{i=1}^{N}
+\left[a_i\log p_i+(1-a_i)\log(1-p_i)\right]
+=\frac1N\sum_i\left[\operatorname{softplus}(z_i)-a_i z_i\right].
+\label{eq:bce}
+\end{equation}
+An expert right label rewards increasing the right probability; a left
+label rewards decreasing it. \texttt{BCEWithLogitsLoss} combines sigmoid
+and cross-entropy stably, so no sigmoid is inserted before the loss.
+At evaluation, \(p>0.5\) is equivalent to \(z>0\).
+
+This loss measures imitation on the sampled states. A small number of
+action errors can change future states and cause failure, which is why
+closed-loop episode length is evaluated separately.
+
+\subsection{2C. Fitting the policy}
+\excerpt{Assignment excerpts, p.~2}{%
+  \quoted{Update the function train\_bc in train.py to the training loss in
+  the previous question.}\par
+  \quoted{Check dimensions of the labels and logits to match}}
+
+\texttt{train.train\_bc} builds mini-batches of states with shape
+\((B,4)\). It converts action labels to \texttt{float32} and reshapes them
+to \((B,1)\), matching the logits, including a final partial batch.
+Each update clears gradients, computes Equation~\eqref{eq:bce},
+backpropagates and steps Adam. Epoch loss weights each batch by its
+number of processed examples. The notebook verifies the \((64,4)\) input
+and matching \((64,1)\) targets/logits before running the full loop.
+
+\question{Why use data\_generation\_custom.py?}
+The supplied collector calls \texttt{reset()} without exposing per-episode
+seeds. The extension adds a seed list so training datasets are repeatable,
+larger sets share a smaller-set prefix, and BC and DAgger share their initial
+expert data. This prevents a different random training sample from being
+confused with a training-setting effect. The teacher, physics and default
+reset distribution stay the same. Equivalent control with the supplied
+collector would require separately storing and reusing its rollouts.
+
+\subsection{2D. Demonstrations and fitting work}
+\excerpt{Assignment excerpts, p.~2}{%
+  \quoted{Experiment the proposed training with different number of episodes
+  in collect\_expert\_data.}\par
+  \quoted{Experiment with the number of epochs and report the improvement in loss.}}
+
+First hold five expert episodes fixed and fit for 5, 15 or 30 epochs.
+Then hold 30 epochs fixed and increase the demonstrations to 10, 20 and
+30. Adam uses learning rate \(10^{-3}\) and batch size~64; every rollout
+has the full 500-step horizon.
+
+A demonstration is one complete expert-controlled episode. Five successful
+rollouts give 2,500 labeled pairs. Starts are random and nonzero: for
+training run \(j\in\{0,\ldots,4\}\), rollout \(e\) uses seed
+\(1000+100j+e\), with \(e=0,\ldots,29\). Larger datasets keep the same
+prefix. Each model is tested on 30 fresh standard-reset episodes; SD
+below is the sample SD of the five run means, including variation from
+independently sampled test starts.
+
+\begin{table}[H]
+\centering\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{rrrrrrrr}
+\toprule
+Episodes & Epochs & Labels & First BCE & Final BCE & Test steps & SD & 500 (\%)\\
+\midrule
+5 & 5 & 2,500 & 0.679 & 0.489 & 93.2 & 4.7 & 0.0\\
+5 & 15 & 2,500 & 0.679 & 0.332 & 295.2 & 52.2 & 51.3\\
+5 & 30 & 2,500 & 0.679 & 0.313 & 347.7 & 25.1 & 63.3\\
+10 & 30 & 5,000 & 0.659 & 0.288 & 493.7 & 8.5 & 90.7\\
+20 & 30 & 10,000 & 0.614 & 0.222 & 500.0 & 0.0 & 100.0\\
+30 & 30 & 15,000 & 0.565 & 0.159 & 500.0 & 0.0 & 100.0\\
+\bottomrule
+\end{tabular}
+\caption{Behavior cloning with five training seeds and 30 standard-reset test episodes per trained model. Labels count stored state--expert-action pairs.}\label{tab:bc}
+\end{table}
+
+\plate{bc-training.png}{Training loss and standard-reset performance.
+Loss bands show the range across five runs. Performance error bars show
+SD across the five run means.}{fig:bc}
+
+\question{What does the experiment establish?}
+More fitting improves the five-demonstration policy without collecting
+any additional labels. Larger datasets then bring the supplied architecture
+to the test ceiling. This supports investigating collection and fitting
+budgets before changing the network. It does not establish a minimum
+sample count: increasing demonstrations also increases mini-batch updates
+per epoch. The controls in Task~3D examine those explanations directly.
+
+The notebook's six-policy player uses one identical start and simulation
+clock for a qualitative comparison. Aggregate test scores above use fresh
+unseeded resets through the supplied \texttt{eval.py}.
+
+\clearpage
+\section{Task 3. DAgger}
+
+\subsection{3A. Algorithm and reusable components}
+\excerpt{Assignment excerpt, p.~3}{%
+  \quoted{Formulate in simple pseudo-code the implementation of DAgger.
+  Comment on each of the lines what can be re-used and what needs new functions.}}
+
+BC fits expert-visited states. Its own mistakes can lead it elsewhere,
+where demonstrations may provide little guidance. DAgger requests expert
+actions at the learner's visited states and adds those pairs to its dataset.
+The loss remains supervised imitation; the data-collection process changes.
+This is the dataset-aggregation idea of
+\href{https://proceedings.mlr.press/v15/ross11a.html}{Ross, Gordon and Bagnell (2011)}.
+
+\begin{quote}\small
+\begin{verbatim}
+D = five expert episodes         # reuse expert-data collection
+policy = fit BC on D             # reuse Net_IL and train_bc
+for each round:
+    new_pairs = []
+    for each new rollout:
+        reset CartPole           # reuse the episode loop
+        while episode active:
+            label = expert(s)    # reuse expert_policy
+            store (s, label)     # label learner-visited states
+            execute expert with probability gamma, else policy
+    append new_pairs to D        # new aggregation logic
+    continue fitting on all D    # reuse train_bc
+test final policy alone          # reuse supplied eval.py
+\end{verbatim}
+\end{quote}
+
+The new collection routine separates the label from the executed action.
+It queries the expert at every visited state, even when learner and expert
+agree. Aggregation concatenates stored pairs without deduplication.
+
+\subsection{3B. Training process}
+\excerpt{Assignment excerpt, p.~3}{%
+  \quoted{Implement a training process for the DAgger algorithm. You can use
+  the same network architecture and even the saved checkpoint from BC.}}
+
+Every configuration starts from an independent copy of the same
+five-demonstration, 30-epoch BC checkpoint for its training seed.
+\texttt{train\_dagger} collects new episodes, appends the expert labels and
+refits the cumulative data for 10 epochs per round. It keeps policy weights
+between rounds and creates a fresh Adam optimizer for each fit.
+
+The assignment's \(\gamma\) controls expert participation during collection.
+At each step a Bernoulli choice executes the expert with probability
+\(\gamma\), otherwise the learner. Thus \(\gamma=0.25\) means roughly one
+expert execution in four steps; it does not interpolate the two discrete
+actions or their forces. Target labels always come from the expert.
+Final evaluation uses the learner without assistance.
+
+\clearpage
+\subsection{3C. Assistance and aggregation frequency}
+\excerpt{Assignment excerpt, p.~3}{%
+  \quoted{Run multiple training experiments with different values of the
+  algorithm and comment on your results.}}
+
+\question{Which parts of the feedback loop matter?}
+\begin{itemize}\setlength{\itemsep}{2pt}
+\item At budget 10, compare one round of five learner episodes at
+\(\gamma=0\) and \(0.25\). Assistance may lengthen collection and change
+the correction states available for fitting.
+\item At budget 15, compare \(1\times10\), \(2\times5\), \(5\times2\)
+and \(10\times1\). The same ten new episodes can be collected before one
+fit or between repeated policy updates.
+\item Include larger budgets and alternative 20-episode schedules to see
+whether extra aggregation still improves the capped score.
+\end{itemize}
+
+With \(R\) rounds and \(M\) episodes per round, the collection budget and
+stored-label count are
+\begin{equation}
+E=5+RM,\qquad N=2500+\sum_{r=1}^{R}\sum_{e=1}^{M}L_{r,e}.
+\label{eq:budget}
+\end{equation}
+For example, \(3\times5\) uses 20 episodes; ten rounds require at least
+15 episodes. Test episodes are excluded. Epochs reread data and add no
+labels. Counts can be fractional in the table because they are averaged
+over five runs.
+
+\textbf{Table metrics.} Labels count final state--expert-action pairs;
+Updates count Adam mini-batch steps, including the initial BC fit.
+Collect. is mean length of new DAgger rollouts across all rounds and seeds,
+possibly assisted by the expert. Test is the final learner's mean length
+over 30 unassisted standard-reset episodes per run. SD is across the five
+test means; 500 (\%) is the fraction of all 150 tests reaching the limit.
+More rounds also add fitting work, so frequency is not varied at constant
+compute.
+
+\begin{table}[H]
+\centering\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{rrrrrrrrrr}
+\toprule
+$E$ & $R$ & $M$ & $\gamma$ & Labels & Updates & Collect. & Test & SD & 500 (\%)\\
+\midrule
+10 & 1 & 5 & 0 & 4,268.4 & 1,872 & 353.7 & 425.2 & 19.6 & 64.0\\
+10 & 1 & 5 & 0.25 & 4,630.0 & 1,928 & 426.0 & 469.7 & 35.3 & 80.0\\
+15 & 1 & 10 & 0 & 5,932.4 & 2,130 & 343.2 & 428.0 & 35.2 & 60.0\\
+15 & 2 & 5 & 0 & 6,371.0 & 2,872 & 387.1 & 500.0 & 0.0 & 100.0\\
+15 & 5 & 2 & 0 & 7,079.4 & 5,240 & 457.9 & 500.0 & 0.0 & 100.0\\
+15 & 10 & 1 & 0 & 7,351.2 & 9,228 & 485.1 & 500.0 & 0.0 & 100.0\\
+15 & 10 & 1 & 0.25 & 7,417.8 & 9,326 & 491.8 & 500.0 & 0.0 & 100.0\\
+20 & 3 & 5 & 0 & 8,871.0 & 4,264 & 424.7 & 500.0 & 0.0 & 100.0\\
+20 & 1 & 15 & 0 & 7,842.6 & 2,432 & 356.2 & 466.1 & 8.8 & 68.7\\
+20 & 5 & 3 & 0 & 9,404.0 & 6,286 & 460.3 & 500.0 & 0.0 & 100.0\\
+20 & 3 & 5 & 0.25 & 9,584.6 & 4,544 & 472.3 & 500.0 & 0.0 & 100.0\\
+30 & 5 & 5 & 0 & 13,871.0 & 8,218 & 454.8 & 500.0 & 0.0 & 100.0\\
+\bottomrule
+\end{tabular}
+\caption{DAgger configurations. Collection steps describe intermediate policies, possibly assisted by the expert; test steps describe the final learner acting alone. Labels and Adam updates include the initial BC stage.}\label{tab:dagger}
+\end{table}
+
+\plate{dagger-rounds.png}{Ten one-episode rounds at total budget 15. Lines
+show five-run means; shading is the minimum-to-maximum range, not a
+confidence interval. Collection becomes successful early, after which
+later rounds mainly add labels and fitting work.}{fig:dagger-rounds}
+
+\question{What do the comparisons show?}
+Expert participation improves the small-budget final score from about
+425 to 470 steps. Its value is not assisted survival itself: it supplies
+different, longer labeled trajectories for the learner to fit. State
+visitation, label count and fitting work all change, so this does not
+isolate a single mechanism.
+
+Multiple collect-and-fit cycles outperform one long collection batch at
+budget 15. Two rounds already reach 500; ten rounds cannot improve that
+score and use over three times as many updates. Frequent correction helps
+early, then its measured benefit saturates. This supports designing the
+loop as a whole, not treating round count alone as a guarantee of better
+control.
+
+\clearpage
+\subsection{3D. Comparison with BC at equal episode budgets}
+\excerpt{Assignment excerpt, p.~3}{%
+  \quoted{Start with 5 episodes for BC when running Dagger and comapre with
+  an equivalent number of episodes. Justify your answer.}}
+
+BC spends the collection budget on expert rollouts. DAgger uses five expert
+rollouts and collects the rest under the learner, with \(\gamma=0\).
+Both use the supplied network and default reset distribution. Expert-data
+collection follows the seeded protocol justified in Task~2C.
+
+The supplied \texttt{eval.evaluate\_policy} tests each final model for
+30 episodes over five training seeds. It draws fresh unseeded resets and
+does not collect labels or update weights. This independent test batch
+need not exactly match the means in Task~3C. Methods share the distribution
+and training-seed pairing, not identical test starts.
+
+\begin{table}[H]
+\centering\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{rrrrrr}
+\toprule
+Episodes & BC labels & DAgger labels & BC steps & DAgger steps & Difference\\
+\midrule
+10 & 5,000 & 4,268.4 & 485.6 & 435.4 & -50.2\\
+20 & 10,000 & 8,871.0 & 500.0 & 500.0 & 0.0\\
+30 & 15,000 & 13,871.0 & 500.0 & 500.0 & 0.0\\
+\bottomrule
+\end{tabular}
+\caption{Equal collection-episode budgets, using the supplied evaluator. Difference is DAgger minus BC. Test batches use fresh independent standard resets.}\label{tab:comparison}
+\end{table}
+
+\plate{bc-dagger.png}{Standard-reset comparison. Points on the right match
+model training seeds; their evaluation-reset samples are independent.
+At 20 and 30 collection episodes both methods reach the time limit.}{fig:comparison}
+
+\question{Is the ten-episode gap simply too few labels?}
+Equal episodes do not imply equal labels or fitting work. We therefore
+run two controls: subsample BC's expert dataset to DAgger's exact per-run
+label count while retaining BC's update budget, and give DAgger more
+updates on its unchanged aggregate dataset from the identical warm start.
+Both controls use 30 fresh standard tests per model.
+
+\begin{table}[H]
+\centering\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrrr}
+\toprule
+Control & Labels & Adam updates & Test steps & SD\\
+\midrule
+BC (full) & 5,000.0 & 2,370 & 485.6 & 20.1\\
+BC (count-matched) & 4,268.4 & 2,370 & 492.6 & 10.3\\
+DAgger (default) & 4,268.4 & 1,872 & 435.4 & 19.0\\
+DAgger (update-matched) & 4,268.4 & 2,370 & 472.7 & 12.7\\
+\bottomrule
+\end{tabular}
+\caption{Ten-episode controls. Count matching keeps BC's update budget; update matching keeps DAgger's aggregate data and warm start. All scores use five trained models and 30 fresh standard-reset episodes per model.}\label{tab:controls}
+\end{table}
+
+Count-matched BC retains the performance level of full-data BC. The smaller
+count is therefore not evidence of an inherent sample threshold near
+5,000 labels. DAgger improves from about 435 to 473 steps with more fitting
+on the same data. The weak default reflects, at least partly, how its
+available dataset is fitted; collecting expert answers does not ensure the
+next fit learns them well enough.
+
+The controls do not make state distributions or optimization paths
+identical. They do not prove that labels never matter or that fitting work
+alone explains the entire gap. The assisted variant in Task~3C also
+improves the small-budget result, showing that the deficit belongs to this
+particular collection--refitting schedule.
+
+\plate{standard-motion.png}{Supplied MP4 recorder, training seed 0 and
+independent standard resets. BC survives 500 steps; this DAgger episode
+terminates at step 210 (4.2~s). These are illustrations, not the aggregate
+score or a paired-initial-state trial. The terminal DAgger frame is shown
+in the last column.}{fig:standard-motion}
+
+At 20 and 30 episodes both methods average 500. BC is not better at those
+budgets, and the time-limited test cannot rank recovery speed or control
+effort beyond the ceiling. For this simple expert BC is a strong baseline;
+the direct comparisons do not show a DAgger advantage in standard-reset
+survival.
+
+\clearpage
+\section{Conclusion}
+\begin{itemize}\setlength{\itemsep}{5pt}
+\item The experiments point to data and fitting design rather than a need
+for a more complex network.
+\item DAgger can improve its policy by querying the expert at learner-visited
+states, but querying and learning from those answers are separate steps.
+\item Assistance and timely refitting help; additional rounds are useful
+only while they improve the objective enough to justify their cost.
+\item Once both methods reach the time limit, this benchmark establishes
+successful standard-reset balancing, not a broader ranking of their
+control quality.
+\end{itemize}
+
+\section*{Code availability}
+The notebook, report source, and standard videos are in
+\texttt{PS/PS3/solution} on the local \texttt{ps3} branch of the
+\href{https://github.com/glebuben/planning-2026-T2}{planning-2026-T2 repository}.
+The notebook includes the interactive trajectory players and complete
+experiment code. Numerical results correspond to the notebook's saved experiment run.
+
+\section*{AI usage acknowledgement}
+ChatGPT was used to develop and debug the implementation and experiments,
+generate figures and visualizations, and draft and revise this report.
+
+\clearpage
+\phantomsection
+\pdfbookmark[0]{Appendix A. Original problem set}{assignment}
+\includepdf[pages=-,pagecommand={\thispagestyle{empty}}]{../../ps3.pdf}
+
+\end{document}

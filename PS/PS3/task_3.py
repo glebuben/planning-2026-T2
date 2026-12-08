@@ -2,20 +2,20 @@ from copy import deepcopy
 
 import torch
 
-from data_generation import collect_expert_data
+from data_generation_custom import collect_expert_data
 from eval import evaluate_policy
 from task_2 import fit_bc
 from train import train_dagger
 
 
 def fit_dagger(warm_start, states, actions, *, iterations, episodes_per_iter,
-               rollout_seeds, seed, epochs=10, beta=0.0):
+               rollout_seeds, seed, epochs=10, gamma=0.0, return_dataset=False):
     """Run one experiment from an independent copy of the same BC checkpoint."""
     return train_dagger(
         deepcopy(warm_start), states, actions, iterations=iterations,
-        episodes_per_iter=episodes_per_iter, epochs=epochs, beta=beta,
+        episodes_per_iter=episodes_per_iter, epochs=epochs, gamma=gamma,
         seed=seed, rollout_seeds=rollout_seeds, device='cpu',
-        return_history=True, verbose=False,
+        return_history=True, verbose=False, return_dataset=return_dataset,
     )
 
 
@@ -27,7 +27,7 @@ def main():
                                episodes_per_iter=5, rollout_seeds=range(5, 20), seed=0)
     for result in rounds:
         print(f"Round {result['round']}: {result['labels_added']} new expert labels")
-    evaluate_policy(model, seeds=range(10_000, 10_030))
+    evaluate_policy(model, episodes=30)
 
 
 if __name__ == '__main__':

@@ -1,28 +1,42 @@
+import torch, torch.nn as nn
 import numpy as np
-import torch.nn as nn
-
-
-STARTER_GAINS = np.array([-2.0, -2.0, 12.0, 3.0])
-CART_GAIN_SCALE = 0.05
-EXPERT_GAINS = STARTER_GAINS * np.array([CART_GAIN_SCALE, CART_GAIN_SCALE, 1.0, 1.0])
-
-
-def feedback_action(state: np.ndarray, gains: np.ndarray) -> int:
-    """Quantize the signed linear feedback score to action 0 or 1."""
-    return int(np.dot(gains, state) > 0)
 
 def expert_policy(state: np.ndarray) -> int:
-    """Linear CartPole feedback using the gains selected in Task 1."""
-    return feedback_action(state, EXPERT_GAINS)
+    """
+    Linear state-feedback controller for CartPole.
+
+    Parameters
+    ----------
+    state : np.ndarray, shape (4,)
+        [cart_position, cart_velocity, pole_angle, pole_velocity]
+    Returns
+    -------
+    action : int
+        0 → push left, 1 → push right
+    """
+    # Local upright model: s_dot = A @ s + B * u (force in newtons).
+    # Task 1C constructs A, B from Gymnasium's uniform-rod equations.
+    # Q = diag(1, 1, 10, 1), R = [[0.1]];
+    # P = scipy.linalg.solve_continuous_are(A, B, Q, R).
+    # K_lqr = solve(R, B.T @ P) gives u = -K_lqr @ s.
+    # This function uses score = K @ s, hence K below equals -K_lqr.
+    # Positive score selects +10 N; otherwise the action applies -10 N.
+    # LQR's continuous-model guarantee does not cover this quantization.
+    K = np.array([3.162277660168388, 5.915494347388188, 49.50716841885046, 12.844396293375313])
+    torque = np.dot(K, state)
+    a = 0
+    if torque>0:     # >0 → right, else left
+        a = 1
+    return a
 
 
 class Net_IL(nn.Module):
     def __init__(self, input_dim=4, out_dim=1, hidden_dim=64):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(in_features=input_dim, out_features=hidden_dim),
+            nn.Linear(in_features = input_dim, out_features=hidden_dim),
             nn.ReLU(),
-            nn.Linear(in_features=hidden_dim, out_features=out_dim),
+            nn.Linear(in_features = hidden_dim, out_features= out_dim)
         )
 
     def forward(self, x):
